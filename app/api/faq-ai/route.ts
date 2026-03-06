@@ -35,6 +35,27 @@ type EventItem = {
   tags?: string[];
 };
 
+type ShopifyVariant = {
+  id: string;
+  title: string;
+  sku?: string;
+  price?: string;
+  compareAtPrice?: string | null;
+  availableForSale?: boolean;
+  inventoryQuantity?: number | null;
+};
+
+type ShopifyProduct = {
+  id: string;
+  title: string;
+  handle: string;
+  url: string;
+  description?: string;
+  productType?: string;
+  tags?: string[];
+  variants: ShopifyVariant[];
+};
+
 /* =========================
    CORS utils
 ========================= */
@@ -68,12 +89,10 @@ async function loadIndex(): Promise<IndexFile> {
   const indexPath = path.join(root, "ingested", "index.json");
   const ingestedDir = path.join(root, "ingested");
 
-  // 1) Essayer index.json
   try {
     const buf = await fs.readFile(indexPath, "utf8");
     const parsed = JSON.parse(buf) as any;
 
-    // nouveau format (build_index.cjs) — { entries: [...] }
     if (parsed && Array.isArray(parsed.entries)) {
       const chunks: IndexChunk[] = parsed.entries.map((e: any, i: number) => ({
         id: String(e.id ?? i),
@@ -85,7 +104,6 @@ async function loadIndex(): Promise<IndexFile> {
       return cachedIndex;
     }
 
-    // ancien format — { chunks: [...] }
     if (parsed && Array.isArray(parsed.chunks)) {
       const chunks = (parsed as { chunks: unknown[] }).chunks.map((c, i) => {
         const obj = c as Record<string, unknown>;
@@ -104,7 +122,6 @@ async function loadIndex(): Promise<IndexFile> {
     // ignore
   }
 
-  // 2) Fallback: lire les .md de /ingested
   const chunks: IndexChunk[] = [];
   try {
     const files = await fs.readdir(ingestedDir);
@@ -204,16 +221,13 @@ function topK(context: IndexFile, q: string, k = 6): Retrieved[] {
    Événements (fichier + ENV)
 ========================= */
 
-// Helper: normalise une date libre vers ISO (si "2025-09-27", on met 00:00Z)
 function toISO(raw?: string): string | null {
   if (!raw || typeof raw !== "string") return null;
   const s = raw.trim();
-  // déjà ISO-ish ou contient heure
   if (/[T ]\d{2}:\d{2}/.test(s)) {
     const d = new Date(s);
     return isNaN(d.getTime()) ? null : d.toISOString();
   }
-  // date seule AAAA-MM-JJ -> minuit UTC
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     const d = new Date(s + "T00:00:00Z");
     return isNaN(d.getTime()) ? null : d.toISOString();
@@ -298,7 +312,6 @@ function asEventItem(o: any): EventItem | null {
   };
 }
 
-// Choix de source: "file" (défaut), "env" ou "merge"
 const EVENTS_SOURCE = (process.env.EVENTS_SOURCE || "file").toLowerCase() as
   | "file"
   | "env"
@@ -356,7 +369,6 @@ async function getEvents(): Promise<{ events: EventItem[]; debug: any }> {
     events = env.events;
     sourceUsed = "env";
   } else {
-    // merge
     const seen = new Set<string>();
     const merged: EventItem[] = [];
     const pushUnique = (e: EventItem) => {
@@ -520,11 +532,240 @@ async function loadResultsChunks(): Promise<IndexChunk[]> {
 }
 
 /* =========================
+   Shopify live products
+========================= */
+
+async function shopifyAdminGraphQL<T = any>(
+  query: string,
+  variables?: Record<string, any>
+): Promise<T> {
+  const shop =
+    process.env.SHOPIFY_SHOP ||
+    process.env.SHOPIFY_DOMAIN ||
+    process.env.SHOPIFY_STORE_DOMAIN ||
+    "";
+  const token = process.env.SHOPIFY_ADMIN_TOKEN || "";
+  const apiVersion = process.env.SHOPIFY_API_VERSION || "2024-07";
+
+  const cleanShop = shop.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+
+  if (!cleanShop || !token) {
+    throw new Error("SHOPIFY_SHOP/SHOPIFY_DOMAIN et/ou SHOPIFY_ADMIN_TOKEN manquant.");
+  }
+
+  const endpoint = `https://${cleanShop}/admin/api/${apiVersion}/graphql.json`;
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Shopify-Access-Token": token,
+    },
+    body: JSON.stringify({ query, variables }),
+    cache: "no-store",
+  });
+
+  const json = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    throw new Error(`Shopify HTTP ${res.status}: ${JSON.stringify(json)}`);
+  }
+
+  if ((json as any).errors) {
+    throw new Error(`Shopify GraphQL error: ${JSON.stringify((json as any).errors)}`);
+  }
+
+  return json as T;
+}
+
+async function fetchAllShopifyProducts(): Promise<ShopifyProduct[]> {
+  const out: ShopifyProduct[] = [];
+  let hasNextPage = true;
+  let after: string | null = null;
+
+  const query = `
+    query GetProducts($first: Int!, $after: String) {
+      products(first: $first, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            id
+            title
+            handle
+            description
+            productType
+            tags
+            variants(first: 50) {
+              edges {
+                node {
+                  id
+                  title
+                  sku
+                  price
+                  compareAtPrice
+                  inventoryQuantity
+                  inventoryItem {
+                    tracked
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  while (hasNextPage) {
+    const json = await shopifyAdminGraphQL<{
+      data: {
+        products: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          edges: Array<{
+            node: {
+              id: string;
+              title: string;
+              handle: string;
+              description?: string;
+              productType?: string;
+              tags?: string[];
+              variants: {
+                edges: Array<{
+                  node: {
+                    id: string;
+                    title: string;
+                    sku?: string;
+                    price?: string;
+                    compareAtPrice?: string | null;
+                    inventoryQuantity?: number | null;
+                    inventoryItem?: {
+                      tracked?: boolean;
+                    } | null;
+                  };
+                }>;
+              };
+            };
+          }>;
+        };
+      };
+    }>(query, { first: 50, after });
+
+    const products = json.data.products;
+
+    for (const edge of products.edges) {
+      const p = edge.node;
+      out.push({
+        id: p.id,
+        title: p.title,
+        handle: p.handle,
+        url: `${process.env.SHOPIFY_PUBLIC_BASE ?? "https://kinkolab.com"}/products/${p.handle}`,
+        description: p.description,
+        productType: p.productType,
+        tags: p.tags || [],
+        variants: (p.variants?.edges || []).map((v) => ({
+          id: v.node.id,
+          title: v.node.title,
+          sku: v.node.sku,
+          price: v.node.price,
+          compareAtPrice: v.node.compareAtPrice,
+          availableForSale:
+            typeof v.node.inventoryQuantity === "number"
+              ? v.node.inventoryQuantity > 0
+              : undefined,
+          inventoryQuantity: v.node.inventoryQuantity,
+        })),
+      });
+    }
+
+    hasNextPage = products.pageInfo.hasNextPage;
+    after = products.pageInfo.endCursor;
+  }
+
+  return out;
+}
+
+function tokenizeSimple(s: string): string[] {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function scoreProductQuery(q: string, p: ShopifyProduct): number {
+  const qTokens = tokenizeSimple(q);
+  const haystack = [
+    p.title,
+    p.handle,
+    p.description || "",
+    p.productType || "",
+    ...(p.tags || []),
+    ...p.variants.map((v) => `${v.title} ${v.sku || ""}`),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  let score = 0;
+  for (const t of qTokens) {
+    if (haystack.includes(t)) score += 1;
+  }
+
+  if (q.toLowerCase().includes(p.title.toLowerCase())) score += 4;
+  return score;
+}
+
+function topProductsForQuestion(products: ShopifyProduct[], q: string, max = 5): ShopifyProduct[] {
+  return products
+    .map((p) => ({ p, score: scoreProductQuery(q, p) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, max)
+    .map((x) => x.p);
+}
+
+function formatProductsRealtime(products: ShopifyProduct[]): string[] {
+  return products.map((p) => {
+    const variants = p.variants
+      .slice(0, 8)
+      .map((v) => {
+        const stock =
+          typeof v.inventoryQuantity === "number"
+            ? `stock: ${v.inventoryQuantity}`
+            : "stock inconnu";
+
+        const dispo =
+          typeof v.availableForSale === "boolean"
+            ? v.availableForSale
+              ? "disponible"
+              : "indisponible"
+            : "disponibilité inconnue";
+
+        return `- Variante: ${v.title} | Prix: ${v.price ?? "n/a"} CAD | ${dispo} | ${stock}`;
+      })
+      .join("\n");
+
+    return [
+      `Produit: ${p.title}`,
+      `URL: ${p.url}`,
+      p.productType ? `Type: ${p.productType}` : null,
+      p.tags?.length ? `Tags: ${p.tags.join(", ")}` : null,
+      variants || "- Aucune variante",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+}
+
+/* =========================
    Modèles OpenRouter
 ========================= */
 
 const DEFAULT_MODEL_LIST =
-  "qwen/qwen-2.5-72b-instruct:free,google/gemma-2-9b-it:free,mistralai/mistral-nemo:free";
+  "openrouter/free,google/gemma-3-27b-it:free,mistralai/mistral-small-3.1-24b-instruct:free";
 
 function parseModelList(s: string): string[] {
   return s
@@ -537,7 +778,7 @@ const MODEL_LIST: string[] = process.env.RAG_MODEL
   ? parseModelList(process.env.RAG_MODEL)
   : parseModelList(DEFAULT_MODEL_LIST);
 
-const DEFAULT_MODEL: string = MODEL_LIST[0] ?? "google/gemma-2-9b-it:free";
+const DEFAULT_MODEL: string = MODEL_LIST[0] ?? "openrouter/free";
 
 /* =========================
    Ton & règles — systemPrompt
@@ -797,7 +1038,6 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as unknown;
     const { q, lang } = (body ?? {}) as FaqAiRequest;
 
-    // endpoint debug interne
     if (q === "__events__" || q === "__events__:debug") {
       const { events, debug } = await getEvents();
       const next = pickNextEvent(events, null);
@@ -850,6 +1090,32 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // 2bis) Produits Shopify live
+    const productIntent =
+      /prix|co[uû]te|combien|produit|produits|taille|tailles|stock|disponible|disponibles|casquette|prot[eè]ge-dents|kimono|gants|gant|bo\b|t-shirt|v[eê]tement|v[eê]tements|combat|point[- ]fight/i.test(
+        q
+      );
+
+    if (productIntent) {
+      try {
+        const allProducts = await fetchAllShopifyProducts();
+        const matched = topProductsForQuestion(allProducts, q, 5);
+
+        if (matched.length) {
+          realtimeNotes.push(
+            `Produits Shopify en direct :\n${formatProductsRealtime(matched).join("\n\n")}`
+          );
+        } else if (allProducts.length) {
+          const sample = allProducts.slice(0, 5);
+          realtimeNotes.push(
+            `Aucun produit n'a matché précisément. Exemples de produits Shopify en direct :\n${formatProductsRealtime(sample).join("\n\n")}`
+          );
+        }
+      } catch (e) {
+        console.error("[faq-ai] shopify products live error:", e);
+      }
+    }
+
     // 3) Résultats passés (JSON)
     const pastChunks = await loadResultsChunks();
     const retrievedPlusPast: Retrieved[] = [
@@ -871,7 +1137,7 @@ export async function POST(req: NextRequest) {
 
     const { answer } = await answerWithFallback(apiKey, sys, user);
 
-    // 5) Liens : n’afficher QUE les titres
+    // 5) Liens
     const titleMap = buildTitleMap(retrievedPlusPast);
     const pretty = tidyLinks(answer, titleMap);
 
