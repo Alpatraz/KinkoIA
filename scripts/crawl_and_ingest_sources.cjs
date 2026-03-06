@@ -1,20 +1,21 @@
-// scripts/crawl_and_ingest_sources.js
+#!/usr/bin/env node
+// scripts/crawl_and_ingest_sources.cjs
 // CommonJS – Node 18/20+
 //
-// Usage exemples :
-//   node scripts/crawl_and_ingest_sources.js --only fitofan.com --firecrawl-only
-//   node scripts/crawl_and_ingest_sources.js --only uve.zendesk.com --html-cap 120000
-//   node scripts/crawl_and_ingest_sources.js --only wkccanada.com --timeout 15000
+// Exemples :
+//   node scripts/crawl_and_ingest_sources.cjs --only fitofan.com --firecrawl-only
+//   node scripts/crawl_and_ingest_sources.cjs --only uve.zendesk.com --html-cap 120000
+//   node scripts/crawl_and_ingest_sources.cjs --only wkccanada.com --timeout 15000
 //
 // ENV attendus (via .env.local ou l'environnement):
 //   FIRECRAWL_API_KEY=fc-xxxxxxxxxxxxxxxxx
-//   LLAMA_CLOUD_API_KEY=llx-xxxxxxxxxxxxxxx
+//   LLAMA_CLOUD_API_KEY=llx-xxxxxxxxxxxxxxx   (ou LLAMA_API_KEY=llx-…)
 //
-// Conseils RAM : export NODE_OPTIONS="--max-old-space-size=6144 --expose-gc"
+// Conseil RAM : export NODE_OPTIONS="--max-old-space-size=6144 --expose-gc"
 
-require('fs');
 const fs = require('fs');
 const path = require('path');
+const pdfParse = require('pdf-parse');
 
 // Charge .env.local si présent (sans casser dotenvx si tu l'utilises déjà)
 try {
@@ -24,7 +25,7 @@ try {
   }
 } catch { /* noop */ }
 
-// --- CLI args (sans dépendance) ------------------------------------------------
+// --- CLI args (sans dépendance) ----------------------------------------------
 const argv = (() => {
   const out = {};
   const args = process.argv.slice(2);
@@ -51,11 +52,12 @@ const FORCE_FIRECRAWL = !!argv['firecrawl-only'];
 const HTML_CAP = Number(argv['html-cap'] || 120000);
 const TIMEOUT_MS = Number(argv['timeout'] || 20000);
 const CONCURRENCY = Math.max(1, Number(argv['concurrency'] || 1));
-const CSV_PATH = argv.csv || path.resolve(process.cwd(), 'sources.csv');
+const CSV_PATH = argv.csv || path.resolve(process.cwd(), 'data', 'sources.csv');
 const OUT_DIR = path.resolve(process.cwd(), 'ingested');
 
 const FIRECRAWL_KEY = process.env.FIRECRAWL_API_KEY || '';
-const LLAMA_KEY = process.env.LLAMA_CLOUD_API_KEY || '';
+// Accepte LLAMA_CLOUD_API_KEY ou LLAMA_API_KEY
+const LLAMA_KEY = process.env.LLAMA_CLOUD_API_KEY || process.env.LLAMA_API_KEY || '';
 
 const hasFirecrawl = !!FIRECRAWL_KEY;
 const hasLlama = !!LLAMA_KEY;
@@ -73,6 +75,7 @@ function sanitizeFilename(s) {
     .replace(/[^\w.-]+/g, '_')
     .slice(0, 180);
 }
+const safeFileNameFromUrl = sanitizeFilename;
 
 function isPdfUrl(u) {
   return /\.pdf($|\?)/i.test(u);
@@ -148,13 +151,25 @@ async function fetchWithFirecrawl(url) {
   }
 }
 
-// 2) LlamaParse (PDF)
-async function parsePdfWithLlama(url) {
-  if (!hasLlama) throw new Error('LLAMA_CLOUD_API_KEY manquant');
+// 2) PDF – utilitaires ---------------------------------------------------------
 
-  const { signal, done } = abortSignal(Math.max(TIMEOUT_MS, 60000)); // PDF = plus long
+async function fetchPdfBuffer(url) {
+  const { signal, done } = abortSignal(Math.max(TIMEOUT_MS, 60000));
   try {
-    // Endpoint "parse" par URL (simple et robuste)
+    const r = await fetch(url, { method: 'GET', signal, headers: { 'Accept': 'application/pdf', 'Accept-Encoding': 'identity' } });
+    if (!r.ok) throw new Error(`Download PDF failed ${r.status}`);
+    const ab = await r.arrayBuffer();
+    return Buffer.from(ab);
+  } finally {
+    done();
+  }
+}
+
+// LlamaParse via URL (peut échouer avec 404 selon hôtes)
+async function parsePdfViaLlamaUrl(url) {
+  if (!hasLlama) throw new Error('LLAMA_CLOUD_API_KEY manquant');
+  const { signal, done } = abortSignal(Math.max(TIMEOUT_MS, 60000));
+  try {
     const res = await fetch('https://api.cloud.llamaindex.ai/api/v1/parse', {
       method: 'POST',
       signal,
@@ -173,6 +188,96 @@ async function parsePdfWithLlama(url) {
   } finally {
     done();
   }
+}
+
+// LlamaParse via upload de fichier (plus fiable)
+async function parsePdfViaLlamaUpload(buf, filename = 'document.pdf') {
+  if (!hasLlama) throw new Error('LLAMA_CLOUD_API_KEY manquant');
+
+  const endpoints = [
+    'https://api.cloud.llamaindex.ai/api/v1/parsing',
+    'https://api.cloud.llamaindex.ai/api/parsing',
+    'https://api.cloud.llamaindex.ai/api/parsing/upload',
+  ];
+
+  for (const ep of endpoints) {
+    try {
+      const form = new FormData();
+      // Blob/FormData natifs (Node 18+ via undici)
+      form.append('file', new Blob([buf], { type: 'application/pdf' }), filename);
+      // Optionnel : form.append('parsingInstruction', 'Extract clean text');
+
+      const { signal, done } = abortSignal(Math.max(TIMEOUT_MS, 90000));
+      const resp = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${LLAMA_KEY}` },
+        body: form,
+        signal,
+      });
+      done();
+
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+      const data = await resp.json().catch(() => ({}));
+      const text =
+        data?.text ||
+        data?.output_text ||
+        (Array.isArray(data?.pages) ? data.pages.map(p => p.text).join('\n\n') : '') ||
+        data?.markdown ||
+        '';
+
+      if (text && String(text).trim().length > 0) {
+        return cap(String(text).trim());
+      }
+    } catch (e) {
+      warn(`   ⚠️ LlamaParse upload (${ep}) a échoué: ${e.message || e}`);
+    }
+  }
+  throw new Error('LlamaParse upload: aucun endpoint n’a renvoyé de texte');
+}
+
+// Fallback local : pdf-parse
+async function parsePdfLocally(buf) {
+  const data = await pdfParse(buf);
+  return cap(data.text || '');
+}
+
+// Stratégie complète pour PDF
+async function parsePdfSmart(url) {
+  // 1) Essai par URL (simple, mais peut 404)
+  try {
+    const t = await parsePdfViaLlamaUrl(url);
+    if (t && t.length > 100) return t;
+  } catch (e) {
+    warn(`   ⚠️ LlamaParse (URL) a échoué: ${e.message || e}`);
+  }
+
+  // 2) Télécharge le PDF puis upload chez LlamaParse
+  let buf = null;
+  try {
+    buf = await fetchPdfBuffer(url);
+  } catch (e) {
+    warn(`   ⚠️ Téléchargement PDF échoué: ${e.message || e}`);
+  }
+
+  if (buf) {
+    try {
+      const t2 = await parsePdfViaLlamaUpload(buf, url.split('/').pop() || 'document.pdf');
+      if (t2 && t2.length > 100) return t2;
+    } catch (e) {
+      warn(`   ⚠️ LlamaParse (upload) a échoué: ${e.message || e}`);
+    }
+
+    // 3) Fallback local
+    try {
+      const t3 = await parsePdfLocally(buf);
+      if (t3 && t3.trim()) return t3;
+    } catch (e) {
+      warn(`   ⚠️ pdf-parse a échoué: ${e.message || e}`);
+    }
+  }
+
+  return '';
 }
 
 // 3) Zendesk Help Center API (léger)
@@ -257,7 +362,7 @@ async function fetchHtmlAsText(url) {
 
 // -----------------------------------------------------------------------------
 
-function loadCsv(urlOnly = false) {
+function loadCsv() {
   const p = CSV_PATH;
   if (!fs.existsSync(p)) {
     err(`❌ CSV introuvable: ${p}`);
@@ -282,16 +387,26 @@ async function processUrl(u) {
 
   log(`\n⏳ Fetch: ${u}`);
 
-  // PDFs → LlamaParse si possible
+  // PDFs → stratégie complète
   if (isPdfUrl(u)) {
     log(`   → PDF détecté`);
-    if (!hasLlama) {
-      warn(`   ⚠️ Pas de LLAMA_CLOUD_API_KEY – PDF sauté pour: ${u}`);
-      return;
+    try {
+      const txt = hasLlama ? await parsePdfSmart(u) : '';
+      if (txt && txt.trim()) {
+        writeOut(u, txt, { via: 'pdf', parser: 'llama_or_local' });
+        return;
+      }
+      // Pas de texte via Llama → essai local direct
+      const buf = await fetchPdfBuffer(u);
+      const localTxt = await parsePdfLocally(buf);
+      if (localTxt && localTxt.trim()) {
+        writeOut(u, localTxt, { via: 'pdf', parser: 'local' });
+        return;
+      }
+      warn(`   ⚠️ PDF vide après parse: ${u}`);
+    } catch (e) {
+      warn(`   ⚠️ PDF parse error for ${u}: ${e.message || e}`);
     }
-    const txt = await parsePdfWithLlama(u);
-    const meta = { via: 'llamaparse', type: 'pdf' };
-    writeOut(u, txt, meta);
     return;
   }
 
@@ -333,8 +448,7 @@ async function processUrl(u) {
     writeOut(u, txt, { via: 'html_fallback' });
   } catch (e) {
     warn(`   ⚠️ Fallback HTML a échoué: ${e.message}`);
-  }
-  finally {
+  } finally {
     if (global.gc) { try { global.gc(); } catch {} }
   }
 }
@@ -370,7 +484,8 @@ async function runQueue(urls) {
 
 (async function main() {
   try {
-    log(`[dotenv] ENV chargées. 🔑 Firecrawl: ${hasFirecrawl ? FIRECRAWL_KEY.slice(0, 7) + '…' : '—'}${hasLlama ? ` | LlamaParse: ${LLAMA_KEY.slice(0, 7)}…` : ''}`);
+    const llamaShort = hasLlama ? (LLAMA_KEY.startsWith('llx') ? 'llx-…' : '***') : '—';
+    log(`[dotenv] ENV chargées. 🔑 Firecrawl: ${hasFirecrawl ? FIRECRAWL_KEY.slice(0, 7) + '…' : '—'}${hasLlama ? ` | LlamaParse: ${llamaShort}` : ''}`);
 
     const rows = loadCsv();
     let urls = rows.map(r => r.url);

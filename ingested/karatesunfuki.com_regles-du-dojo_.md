@@ -1,7 +1,7 @@
 ---
 source_url: https://karatesunfuki.com/regles-du-dojo/
-fetched_at: 2025-09-14T22:16:09.142Z
-chars: 4426
+fetched_at: 2026-03-06T17:39:36.316Z
+chars: 4386
 via: html_fallback
 ---
 Règles du dojo - Karat&eacute; Sunfuki 
@@ -149,7 +149,6 @@ siege.social@karatesunfuki.com
  Sainte-Agathe-des-Monts 
  Sainte-Anne-des-Plaines 
  Saint-Eustache 
- Saint-Jérôme 
  Saint-Joseph-du-Lac 
  Sainte-Marthe-sur-le-Lac 
  Terrebonne 
@@ -215,7 +214,6 @@ siege.social@karatesunfuki.com
  L&rsquo;histoire du Kenpo 
  
  Prof. Nicholas R. Cerio 
- Hanshi Pierre Saulnier 
  
  
  Contenu 

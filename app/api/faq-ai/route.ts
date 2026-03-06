@@ -71,23 +71,29 @@ async function loadIndex(): Promise<IndexFile> {
   // 1) Essayer index.json
   try {
     const buf = await fs.readFile(indexPath, "utf8");
-    const parsed = JSON.parse(buf) as unknown;
+    const parsed = JSON.parse(buf) as any;
 
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      "chunks" in (parsed as Record<string, unknown>) &&
-      Array.isArray((parsed as Record<string, unknown>).chunks)
-    ) {
+    // nouveau format (build_index.cjs) — { entries: [...] }
+    if (parsed && Array.isArray(parsed.entries)) {
+      const chunks: IndexChunk[] = parsed.entries.map((e: any, i: number) => ({
+        id: String(e.id ?? i),
+        url: String(e.source ? "https://" + String(e.source).replaceAll("_", "/") : ""),
+        title: e.source ? String(e.source) : undefined,
+        text: String(e.text ?? ""),
+      }));
+      cachedIndex = { chunks };
+      return cachedIndex;
+    }
+
+    // ancien format — { chunks: [...] }
+    if (parsed && Array.isArray(parsed.chunks)) {
       const chunks = (parsed as { chunks: unknown[] }).chunks.map((c, i) => {
         const obj = c as Record<string, unknown>;
         return {
           id: String(obj.id ?? i.toString()),
           url: String(obj.url ?? ""),
           title: obj.title ? String(obj.title) : undefined,
-          text: String(
-            obj.text ?? (obj as Record<string, unknown>).content ?? ""
-          ),
+          text: String(obj.text ?? (obj as any).content ?? ""),
           tokens: typeof obj.tokens === "number" ? obj.tokens : undefined,
         } satisfies IndexChunk;
       });
@@ -156,11 +162,7 @@ function buildIdfMap(chunks: IndexChunk[]): Map<string, number> {
   return idf;
 }
 
-function scoreChunk(
-  queryTokens: string[],
-  ch: IndexChunk,
-  idf: Map<string, number>
-): number {
+function scoreChunk(queryTokens: string[], ch: IndexChunk, idf: Map<string, number>): number {
   if (!ch.text) return 0;
   const tokens = tokenize(ch.text);
   if (tokens.length === 0) return 0;
@@ -199,142 +201,259 @@ function topK(context: IndexFile, q: string, k = 6): Retrieved[] {
 }
 
 /* =========================
-   Événements (Shopify + ENV)
+   Événements (fichier + ENV)
 ========================= */
 
-async function readEventsFromFile(): Promise<EventItem[]> {
-  try {
-    const p = path.join(process.cwd(), "public", "events.json");
-    const raw = await fs.readFile(p, "utf8");
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) {
-      return arr
-        .map((o) => {
-          if (!o || typeof o !== "object") return null;
-          const r = o as Record<string, unknown>;
-          if (typeof r.title !== "string" || typeof r.start !== "string")
-            return null;
-          return {
-            title: r.title,
-            start: r.start,
-            end: typeof r.end === "string" ? r.end : undefined,
-            location:
-              typeof r.location === "string" ? r.location : undefined,
-            url: typeof r.url === "string" ? r.url : undefined,
-            organizer:
-              typeof r.organizer === "string" ? r.organizer : undefined,
-            tags: Array.isArray(r.tags)
-              ? (r.tags.filter((t) => typeof t === "string") as string[])
-              : undefined,
-          } as EventItem;
-        })
-        .filter(Boolean) as EventItem[];
-    }
-  } catch {
-    // pas de fichier, ok
+// Helper: normalise une date libre vers ISO (si "2025-09-27", on met 00:00Z)
+function toISO(raw?: string): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const s = raw.trim();
+  // déjà ISO-ish ou contient heure
+  if (/[T ]\d{2}:\d{2}/.test(s)) {
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d.toISOString();
   }
-  return [];
+  // date seule AAAA-MM-JJ -> minuit UTC
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const d = new Date(s + "T00:00:00Z");
+    return isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function readEventsFromEnv(): EventItem[] {
+function asEventItem(o: any): EventItem | null {
+  if (!o || typeof o !== "object") return null;
+
+  const title =
+    (typeof o.title === "string" && o.title) ||
+    (typeof o.name === "string" && o.name) ||
+    "";
+
+  const rawStart =
+    (typeof o.start === "string" && o.start) ||
+    (typeof o.date === "string" && o.date) ||
+    (typeof o.when === "string" && o.when) ||
+    (typeof o.start_at === "string" && o.start_at) ||
+    (typeof o.starts_at === "string" && o.starts_at) ||
+    (typeof o.startDate === "string" && o.startDate) ||
+    (typeof o.start_date === "string" && o.start_date) ||
+    "";
+
+  const startISO = toISO(rawStart);
+  if (!title || !startISO) return null;
+
+  const rawEnd =
+    (typeof o.end === "string" && o.end) ||
+    (typeof o.end_at === "string" && o.end_at) ||
+    (typeof o.ends_at === "string" && o.ends_at) ||
+    (typeof o.endDate === "string" && o.endDate) ||
+    (typeof o.end_date === "string" && o.end_date) ||
+    "";
+
+  const endISO = toISO(rawEnd) || undefined;
+
+  const location =
+    (typeof o.location === "string" && o.location) ||
+    (typeof o.city === "string" && o.city) ||
+    (typeof o.venue === "string" && o.venue) ||
+    (typeof o.place === "string" && o.place) ||
+    undefined;
+
+  const url =
+    (typeof o.url === "string" && o.url) ||
+    (typeof o.href === "string" && o.href) ||
+    (typeof o.link === "string" && o.link) ||
+    undefined;
+
+  const organizer =
+    (typeof o.organizer === "string" && o.organizer) ||
+    (typeof o.org === "string" && o.org) ||
+    (typeof o.host === "string" && o.host) ||
+    (typeof o.provider === "string" && o.provider) ||
+    (typeof o.brand === "string" && o.brand) ||
+    undefined;
+
+  let tags: string[] | undefined;
+  if (Array.isArray(o.tags)) {
+    tags = o.tags.filter((t: any) => typeof t === "string");
+  } else if (typeof o.tag === "string") {
+    tags = [o.tag];
+  } else if (Array.isArray(o.categories)) {
+    tags = o.categories.filter((t: any) => typeof t === "string");
+  } else if (typeof o.category === "string") {
+    tags = [o.category];
+  } else {
+    tags = undefined;
+  }
+
+  return {
+    title,
+    start: startISO,
+    end: endISO,
+    location,
+    url,
+    organizer,
+    tags,
+  };
+}
+
+// Choix de source: "file" (défaut), "env" ou "merge"
+const EVENTS_SOURCE = (process.env.EVENTS_SOURCE || "file").toLowerCase() as
+  | "file"
+  | "env"
+  | "merge";
+
+async function readEventsFromFile(): Promise<{ events: EventItem[]; ok: boolean; reason?: string; filePath: string }> {
+  const filePath = path.join(process.cwd(), "public", "events.json");
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return { events: [], ok: false, reason: "JSON racine non-array", filePath };
+    const events = arr.map(asEventItem).filter(Boolean) as EventItem[];
+    return { events, ok: true, filePath };
+  } catch (e: any) {
+    return { events: [], ok: false, reason: e?.message || "readFile error", filePath };
+  }
+}
+
+function readEventsFromEnv(): { events: EventItem[]; ok: boolean } {
+  const out: EventItem[] = [];
   const plural = process.env.NEXT_EVENTS_JSON;
   if (plural) {
     try {
-      const arr = JSON.parse(plural) as unknown;
+      const arr = JSON.parse(plural);
       if (Array.isArray(arr)) {
-        return arr
-          .map((x): EventItem | null => {
-            if (!x || typeof x !== "object") return null;
-            const o = x as Record<string, unknown>;
-            if (typeof o.title !== "string" || typeof o.start !== "string")
-              return null;
-            return {
-              title: o.title,
-              start: o.start,
-              end: typeof o.end === "string" ? o.end : undefined,
-              location:
-                typeof o.location === "string" ? o.location : undefined,
-              url: typeof o.url === "string" ? o.url : undefined,
-              organizer:
-                typeof o.organizer === "string" ? o.organizer : undefined,
-              tags: Array.isArray(o.tags)
-                ? (o.tags.filter((t) => typeof t === "string") as string[])
-                : undefined,
-            };
-          })
-          .filter((e): e is EventItem => !!e);
+        for (const x of arr) {
+          const e = asEventItem(x);
+          if (e) out.push(e);
+        }
       }
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
   }
-  // fallback: NEXT_EVENT_JSON (singulier)
   const singular = process.env.NEXT_EVENT_JSON;
   if (singular) {
     try {
-      const o = JSON.parse(singular) as Record<string, unknown>;
-      if (
-        o &&
-        typeof o === "object" &&
-        typeof o.title === "string" &&
-        typeof o.start === "string"
-      ) {
-        return [
-          {
-            title: String(o.title),
-            start: String(o.start),
-            end: typeof o.end === "string" ? o.end : undefined,
-            location:
-              typeof o.location === "string" ? o.location : undefined,
-            url: typeof o.url === "string" ? o.url : undefined,
-            organizer:
-              typeof o.organizer === "string" ? o.organizer : undefined,
-            tags: Array.isArray(o.tags)
-              ? (o.tags.filter((t) => typeof t === "string") as string[])
-              : undefined,
-          },
-        ];
-      }
-    } catch {
-      // ignore
-    }
+      const o = JSON.parse(singular);
+      const e = asEventItem(o);
+      if (e) out.push(e);
+    } catch { /* ignore */ }
   }
-  return [];
+  return { events: out, ok: true };
 }
 
-async function getAllEvents(): Promise<EventItem[]> {
-  const fromFile = await readEventsFromFile();
-  const fromEnv = readEventsFromEnv();
-  // merge (title+start)
-  const seen = new Set<string>();
-  const key = (e: EventItem) => `${e.title}@@${e.start}`;
-  const out: EventItem[] = [];
-  for (const e of [...fromFile, ...fromEnv]) {
-    const k = key(e);
-    if (!seen.has(k)) {
-      seen.add(k);
-      out.push(e);
-    }
+async function getEvents(): Promise<{ events: EventItem[]; debug: any }> {
+  const file = await readEventsFromFile();
+  const env = readEventsFromEnv();
+
+  let events: EventItem[] = [];
+  let sourceUsed: "file" | "env" | "merge" = EVENTS_SOURCE;
+
+  if (EVENTS_SOURCE === "file") {
+    events = file.ok && file.events.length ? file.events : env.events;
+    sourceUsed = file.ok && file.events.length ? "file" : "env";
+  } else if (EVENTS_SOURCE === "env") {
+    events = env.events;
+    sourceUsed = "env";
+  } else {
+    // merge
+    const seen = new Set<string>();
+    const merged: EventItem[] = [];
+    const pushUnique = (e: EventItem) => {
+      const key = `${(e.title || "").trim().toLowerCase()}|${new Date(e.start).toISOString()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(e);
+      }
+    };
+    for (const e of file.events) pushUnique(e);
+    for (const e of env.events) pushUnique(e);
+    events = merged;
+    sourceUsed = "merge";
   }
-  return out;
+
+  return {
+    events,
+    debug: {
+      cwd: process.cwd(),
+      filePathTried: (file as any).filePath,
+      fileOk: file.ok,
+      fileCount: file.events.length,
+      fileReason: file.ok ? undefined : file.reason,
+      envCount: env.events.length,
+      sourceUsed,
+      envVarsPresent: {
+        NEXT_EVENTS_JSON: !!process.env.NEXT_EVENTS_JSON,
+        NEXT_EVENT_JSON: !!process.env.NEXT_EVENT_JSON,
+      },
+    },
+  };
+}
+
+/* =========================
+   Filtrage & formatage Events
+========================= */
+
+function normalize(s: string): string {
+  return (s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 }
 
 function detectOrganizer(q: string): string | null {
-  const m = q.toLowerCase();
-  const table: Record<string, string> = {
-    sunfuki: "sunfuki",
-    "studios unis": "studios unis",
-    studiosunis: "studios unis",
-    wkc: "wkc",
-    naska: "naska",
-    wako: "wako",
-    "jga kenpo": "jga kenpo",
-    jgakenpo: "jga kenpo",
-  };
-  for (const k of Object.keys(table)) {
-    if (m.includes(k)) return table[k];
+  const m = normalize(q);
+  const pairs: Array<[string, string]> = [
+    ["sunfuki", "sunfuki"],
+    ["studios unis", "studios unis"],
+    ["studiosunis", "studios unis"],
+    ["wkc", "wkc"],
+    ["naska", "naska"],
+    ["wako", "wako"],
+    ["jga kenpo", "jga kenpo"],
+    ["jgakenpo", "jga kenpo"],
+    ["quebec open", "quebec open"],
+    ["québec open", "quebec open"],
+    ["quebecopen", "quebec open"],
+  ];
+  for (const [needle, canon] of pairs) {
+    if (m.includes(needle)) return canon;
   }
   return null;
+}
+
+function parseYear(q: string): number | null {
+  const m = q.match(/\b(20\d{2})\b/);
+  if (!m) return null;
+  const y = parseInt(m[1], 10);
+  return y >= 2000 && y <= 2100 ? y : null;
+}
+
+function matchOrganizer(e: EventItem, org: string): boolean {
+  const o = normalize(org);
+  const orga = normalize(e.organizer || "");
+  const title = normalize(e.title || "");
+  const tags = (e.tags || []).map(normalize);
+  return orga.includes(o) || title.includes(o) || tags.some((t) => t.includes(o));
+}
+
+function filterEvents(
+  events: EventItem[],
+  opts: { org?: string | null; year?: number | null; includePast?: boolean } = {}
+): EventItem[] {
+  const now = Date.now();
+  return events.filter((e) => {
+    const t = Date.parse(e.start);
+    if (Number.isNaN(t)) return false;
+    if (!opts.includePast && t < now) return false;
+    if (opts.year && new Date(t).getUTCFullYear() !== opts.year) return false;
+    if (opts.org && !matchOrganizer(e, opts.org)) return false;
+    return true;
+  });
+}
+
+function pickNextEvent(events: EventItem[], org?: string | null): EventItem | null {
+  const list = filterEvents(events, { org: org ?? undefined, includePast: false });
+  if (list.length === 0) return null;
+  list.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  return list[0];
 }
 
 function normalizeUrl(u: string): string {
@@ -347,54 +466,16 @@ function normalizeUrl(u: string): string {
   }
 }
 
-function pickNextEvent(
-  events: EventItem[],
-  org?: string | null
-): EventItem | null {
-  const now = Date.now();
-  const list = events.filter((e) => {
-    const t = Date.parse(e.start);
-    if (Number.isNaN(t) || t < now) return false;
-    if (!org) return true;
-    const orga = (e.organizer ?? "").toLowerCase();
-    const tags = (e.tags ?? []).map((x) => x.toLowerCase());
-    return orga.includes(org) || tags.includes(org);
-  });
-  if (list.length === 0) return null;
-  list.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-  return list[0];
-}
-
-function labelForUrl(u: string): string {
-  try {
-    const x = new URL(u);
-    const p = x.pathname;
-    if (p.includes("/pages/calendrier")) return "Calendrier des compétitions";
-    if (p.includes("/blogs/")) return "Article du blog";
-    if (p.includes("/products/")) return "Voir le produit";
-    if (p.includes("/pages/")) return "Voir la page";
-    return x.hostname.replace(/^www\./, "");
-  } catch {
-    return "Voir la page";
-  }
-}
-
 function formatEventLine(e: EventItem): string {
   const d = new Date(e.start);
-  const date = d.toLocaleDateString("fr-CA", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  const date = d.toLocaleDateString("fr-CA", { year: "numeric", month: "long", day: "numeric" });
   const parts = [
     `**${e.title}** — ${date}`,
     e.location ? `à ${e.location}` : null,
     e.organizer ? `(organisateur : ${e.organizer})` : null,
   ].filter(Boolean);
   const head = parts.join(" ");
-  const link = e.url
-    ? `\n→ [${labelForUrl(normalizeUrl(e.url))}](${normalizeUrl(e.url)})`
-    : "";
+  const link = e.url ? `\n→ [Calendrier des compétitions](${normalizeUrl(e.url)})` : "";
   return head + link;
 }
 
@@ -412,12 +493,8 @@ async function loadResultsChunks(): Promise<IndexChunk[]> {
       if (!f.toLowerCase().endsWith(".json")) continue;
       const full = path.join(dir, f);
       const raw = await fs.readFile(full, "utf8");
-      // Résumé "safe" pour retrieval
       let title = f.replace(/\.json$/i, "");
-      const url = `${
-        process.env.SHOPIFY_PUBLIC_BASE ??
-        "https://qfxdmn-i3.myshopify.com"
-      }/results/${encodeURIComponent(f)}`;
+      const url = `${process.env.SHOPIFY_PUBLIC_BASE ?? "https://kinkolab.com"}/results/${encodeURIComponent(f)}`;
       let summary = raw.slice(0, 2000);
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -435,24 +512,15 @@ async function loadResultsChunks(): Promise<IndexChunk[]> {
           .join(" ");
         if (head) title = head;
         summary = JSON.stringify(parsed).slice(0, 2000);
-      } catch {
-        // garde le raw slice
-      }
-      out.push({
-        id: `result:${f}`,
-        url,
-        title,
-        text: summary,
-      });
+      } catch { /* ignore */ }
+      out.push({ id: `result:${f}`, url, title, text: summary });
     }
-  } catch {
-    // aucun fichier => ok
-  }
+  } catch { /* none */ }
   return out;
 }
 
 /* =========================
-   Modèles OpenRouter (fallback)
+   Modèles OpenRouter
 ========================= */
 
 const DEFAULT_MODEL_LIST =
@@ -480,18 +548,12 @@ function systemPrompt(siteName: string | undefined): string {
   return [
     `Tu es “Sempaï Kinko”, assistant officiel de la marque Kinko (karaté & armes d’entraînement)${tag}.`,
     `Rôle : conseiller d’équipement & coach d’orientation (tailles, modèles, niveaux de ceinture, sécurité, entretien) et guide dans la boutique Shopify avec parfois une teinte d'humour.`,
-    `Gag récurrent: si l’utilisateur ne t’appelle pas “Sempaï”, tu peux gentiment le taquiner avec une seule phrase — mais tu réponds quand même normalement.`,
-
-    `Style : expert, bienveillant, direct, sans jargon inutile. Tutoiement chaleureux et drôle au Québec. FR par défaut; propose EN si besoin. Émojis : au plus un si utile.`,
-    `Longueur : 3–5 lignes max + puces quand c’est plus clair.`,
-
-    `Ne jamais inventer stock, prix, délais ou remises.`,
-    `Sécurité d’abord.`,
-    `Si la demande sort du périmètre, propose de passer à un humain.`,
-
-    `Tu t’appuies PRIORITAIREMENT sur le contexte fourni.`,
+    `Gag récurrent: si l’utilisateur ne t’appelle pas “Sempaï”, tu peux gentiment le taquiner, mais une seule phrase, et seulement s’il n’a pas écrit “Sempaï”.`,
+    `Style : expert, bienveillant, direct. FR par défaut; propose EN si besoin. Émojis max: 1.`,
+    `Longueur : 3–5 lignes + puces si utile.`,
+    `Tu t’appuies prioritairement sur le contexte fourni (extraits du site & données temps réel).`,
     `Si l’info n’y est pas, dis-le simplement et propose une alternative concrète.`,
-    `Termine par une section "Sources" listant 1–3 liens du contexte (sans URL brute dans le texte : des liens Markdown avec un libellé clair).`,
+    `Termine par une section "Sources" listant 1–3 liens du contexte.`,
   ].join("\n");
 }
 
@@ -507,9 +569,7 @@ function buildUserPrompt(
 ): string {
   const ctxRag = retrieved
     .map((r, i) => {
-      const head = r.chunk.title
-        ? `${r.chunk.title} — ${r.chunk.url}`
-        : r.chunk.url;
+      const head = r.chunk.title ? `${r.chunk.title} — ${r.chunk.url}` : r.chunk.url;
       const body = r.chunk.text.slice(0, 4000);
       return `[#RAG-${i + 1}] ${head}\n${body}`;
     })
@@ -549,8 +609,7 @@ async function callOpenRouterChat(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer":
-        process.env.OPENROUTER_SITE_URL ?? "https://example.com",
+      "HTTP-Referer": process.env.OPENROUTER_SITE_URL ?? "https://example.com",
       "X-Title": process.env.OPENROUTER_SITE_NAME ?? "Kinko FAQ AI",
     },
     body: JSON.stringify({
@@ -613,7 +672,6 @@ function buildTitleMap(retrieved: Retrieved[]): Map<string, string> {
   return m;
 }
 
-// Convertit des ancres HTML en Markdown
 function anchorsToMarkdown(s: string): string {
   return s.replace(
     /<a\s+[^>]*href="(https?:\/\/[^"]+)"[^>]*>(.*?)<\/a>/gi,
@@ -623,56 +681,43 @@ function anchorsToMarkdown(s: string): string {
 
 function tidyLinks(markdown: string, titleMap: Map<string, string>): string {
   let txt = anchorsToMarkdown(markdown);
-
-  // supprime www. dans les href
   txt = txt.replace(/\((https?:\/\/)www\./g, "($1");
-
-  // [URL](URL) → [Titre](url)
   txt = txt.replace(
     /\[(https?:\/\/[^\]]+)\]\((https?:\/\/[^\)]+)\)/g,
     (_m, _labelUrl: string, href: string) => {
       const u = normalizeUrl(href);
-      const title = titleMap.get(u) || labelForUrl(u);
+      const title = titleMap.get(u) || "Voir la page";
       return `[${title}](${u})`;
     }
   );
-
-  // [label](URL) → normalise + remplace label par titre si connu
   txt = txt.replace(
     /\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g,
     (_m, label: string, href: string) => {
       const u = normalizeUrl(href);
-      const title = titleMap.get(u) || labelForUrl(u) || label.trim();
+      const title = titleMap.get(u) || label.trim();
       return `[${title}](${u})`;
     }
   );
-
-  // URLs brutes restantes → [Titre](url)
   txt = txt.replace(
     /(?<!\]\()(https?:\/\/[^\s<)]+)(?!\))/g,
     (u: string) => {
       const nu = normalizeUrl(u);
-      const title = titleMap.get(nu) || labelForUrl(nu);
+      const title = titleMap.get(nu) || "Voir la page";
       return `[${title}](${nu})`;
     }
   );
-
   return txt;
 }
 
 /* =========================
-   Humour & accroches (variation)
+   Humour & accroches
 ========================= */
 
 function norm(s: string): string {
   return s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 }
-function chance(p: number): boolean {
-  return Math.random() < p;
-}
-function pick<T>(arr: readonly T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
+function chance(p: number): boolean { return Math.random() < p; }
+function pick<T>(arr: readonly T[]): T { return arr[Math.floor(Math.random() * arr.length)]; }
 
 const GREETINGS: readonly string[] = [
   "Osu ! Sempaï à l’écoute 🥋",
@@ -684,7 +729,7 @@ const GREETINGS: readonly string[] = [
   "Bienvenue chez Kinko !",
   "On respire… et on pose sa question 😄",
   "Salut ! Tu peux m’appeler **Sempaï** (je ne mords pas).",
-  "Kon’nichiwa ! Je t’écoute."
+  "Kon’nichiwa ! Je t’écoute.",
 ];
 
 const REMINDERS_SEMPAI: readonly string[] = [
@@ -692,7 +737,7 @@ const REMINDERS_SEMPAI: readonly string[] = [
   "Par respect, on dit **Sempaï** (et tout roule) !",
   "Pour la forme : **Sempaï**, s’il te plaît 😇",
   "On m’appelle **Sempaï**… c’est mon grade, dûrement mérité !",
-  "Un “**Sempaï**” et je t’aide encore plus vite 😉"
+  "Un “**Sempaï**” et je t’aide encore plus vite 😉",
 ];
 
 const CONSEQUENCES: readonly string[] = [
@@ -705,13 +750,13 @@ const CONSEQUENCES: readonly string[] = [
   "30 s de planche",
   "30 s de wall-sit",
   "2 répétitions de ton kata préféré",
-  "10 mae-geri (contrôle 😉)"
+  "10 mae-geri (contrôle 😉)",
 ];
 
 const RUDE_HOOKS: readonly RegExp[] = [
   /\b(ferme[- ]?la|tais[- ]?toi|ta gueule)\b/i,
   /\b(con|idiot|imb[ée]cile)\b/i,
-  /\b(merde|putain)\b/i
+  /\b(merde|putain)\b/i,
 ];
 
 function isGreeting(q: string): boolean {
@@ -719,9 +764,7 @@ function isGreeting(q: string): boolean {
   return /^(salut|bonjour|bonsoir|yo|allo|hello|coucou)\b/.test(m);
 }
 function mentionsSempai(q: string): boolean {
-  const m = norm(q);
-  // tolère "sempai" et "senpai"
-  return m.includes("sempai") || m.includes("senpai");
+  return norm(q).includes("sempai");
 }
 function soundsRude(q: string): boolean {
   return RUDE_HOOKS.some((re) => re.test(q));
@@ -731,29 +774,15 @@ function humorPrefixFor(q: string): string {
   const parts: string[] = [];
   let gaveConsequence = false;
 
-  if (isGreeting(q) && chance(0.9)) {
-    parts.push(pick(GREETINGS));
-  }
-
-  // Ne rappelle Sempaï que si l’utilisateur NE l’a PAS écrit
+  if (isGreeting(q) && chance(0.9)) parts.push(pick(GREETINGS));
   if (!mentionsSempai(q) && chance(0.35)) {
     const r = pick(REMINDERS_SEMPAI);
-    if (chance(0.4)) {
-      parts.push(`${r} (sinon ${pick(CONSEQUENCES)} !)`);
-      gaveConsequence = true;
-    } else {
-      parts.push(r);
-    }
+    if (chance(0.4)) { parts.push(`${r} (sinon ${pick(CONSEQUENCES)} !)`); gaveConsequence = true; }
+    else parts.push(r);
   }
-
   if (!gaveConsequence && soundsRude(q)) {
-    parts.push(
-      `Hé, restons zen 🙃 Petit défi pour se recentrer : ${pick(
-        CONSEQUENCES
-      )} !`
-    );
+    parts.push(`Hé, restons zen 🙃 Petit défi pour se recentrer : ${pick(CONSEQUENCES)} !`);
   }
-
   return parts.join("\n\n");
 }
 
@@ -769,24 +798,20 @@ export async function POST(req: NextRequest) {
     const { q, lang } = (body ?? {}) as FaqAiRequest;
 
     // endpoint debug interne
-    if (q === "__events__") {
-      const events = await getAllEvents();
+    if (q === "__events__" || q === "__events__:debug") {
+      const { events, debug } = await getEvents();
       const next = pickNextEvent(events, null);
       const nextSunfuki = pickNextEvent(events, "sunfuki");
-      return new NextResponse(
-        JSON.stringify({ count: events.length, next, nextSunfuki }),
-        { status: 200, headers }
-      );
+      const payload: any = { count: events.length, next, nextSunfuki };
+      if (q === "__events__:debug") payload.debug = debug;
+      return new NextResponse(JSON.stringify(payload), { status: 200, headers });
     }
 
     if (!q || typeof q !== "string") {
-      return new NextResponse(
-        JSON.stringify({ error: "Paramètre 'q' manquant." }),
-        {
-          status: 400,
-          headers,
-        }
-      );
+      return new NextResponse(JSON.stringify({ error: "Paramètre 'q' manquant." }), {
+        status: 400,
+        headers,
+      });
     }
 
     // 1) RAG
@@ -796,27 +821,36 @@ export async function POST(req: NextRequest) {
     // 2) Données temps réel (événements)
     const realtimeNotes: string[] = [];
     const org = detectOrganizer(q);
-    const events = await getAllEvents();
+    const year = parseYear(q);
+    const { events } = await getEvents();
 
     const nextEvent = pickNextEvent(events, null);
     if (nextEvent) {
-      realtimeNotes.push(
-        `Prochaine compétition (tous organisateurs) :\n${formatEventLine(
-          nextEvent
-        )}`
-      );
+      realtimeNotes.push(`Prochaine compétition (tous organisateurs) :\n${formatEventLine(nextEvent)}`);
     }
 
     if (org) {
       const nextOrg = pickNextEvent(events, org);
       if (nextOrg) {
-        realtimeNotes.push(
-          `Prochaine compétition **${org}** :\n${formatEventLine(nextOrg)}`
-        );
+        realtimeNotes.push(`Prochaine compétition **${org}** :\n${formatEventLine(nextOrg)}`);
+      }
+      const list = filterEvents(events, { org, year: year ?? undefined, includePast: false })
+        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+      if (list.length) {
+        const title = year ? `Compétitions **${org}** en **${year}** :` : `Compétitions **${org}** à venir :`;
+        const bullets = list.slice(0, 10).map((e) => `- ${formatEventLine(e)}`).join("\n");
+        realtimeNotes.push(`${title}\n${bullets}`);
+      }
+    } else if (year) {
+      const listY = filterEvents(events, { year, includePast: false })
+        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+      if (listY.length) {
+        const bullets = listY.slice(0, 10).map((e) => `- ${formatEventLine(e)}`).join("\n");
+        realtimeNotes.push(`Compétitions **${year}** :\n${bullets}`);
       }
     }
 
-    // 3) Résultats passés (JSON) → injectés comme pseudo-chunks
+    // 3) Résultats passés (JSON)
     const pastChunks = await loadResultsChunks();
     const retrievedPlusPast: Retrieved[] = [
       ...retrieved,
@@ -830,34 +864,25 @@ export async function POST(req: NextRequest) {
     const apiKey = process.env.OPENROUTER_API_KEY ?? "";
     if (!apiKey) {
       return new NextResponse(
-        JSON.stringify({
-          error:
-            "OPENROUTER_API_KEY manquant. Ajoutez-le aux variables d’environnement Vercel.",
-        }),
+        JSON.stringify({ error: "OPENROUTER_API_KEY manquant." }),
         { status: 500, headers }
       );
     }
 
     const { answer } = await answerWithFallback(apiKey, sys, user);
 
-    // 5) Liens : n’afficher QUE des libellés (jamais l’URL brute)
+    // 5) Liens : n’afficher QUE les titres
     const titleMap = buildTitleMap(retrievedPlusPast);
     const pretty = tidyLinks(answer, titleMap);
 
-    // 6) Humour/accroche non bloquante (variée)
+    // 6) Couche humour/accroche
     const prefix = humorPrefixFor(q);
     const finalAnswer = prefix ? `${prefix}\n\n${pretty}` : pretty;
 
-    return new NextResponse(JSON.stringify({ answer: finalAnswer }), {
-      status: 200,
-      headers,
-    });
+    return new NextResponse(JSON.stringify({ answer: finalAnswer }), { status: 200, headers });
   } catch (e: unknown) {
     console.error("[faq-ai] error:", e);
     const message = e instanceof Error ? e.message : "Unknown error";
-    return new NextResponse(JSON.stringify({ error: message }), {
-      status: 500,
-      headers,
-    });
+    return new NextResponse(JSON.stringify({ error: message }), { status: 500, headers });
   }
 }

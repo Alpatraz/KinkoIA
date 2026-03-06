@@ -1,23 +1,38 @@
 ﻿url;label;tags;lang;priority
 https://uve.zendesk.com/hc/en-us/sections/39296282019603-FAQ;Uventex Help Center – FAQ;platform:uventex,faq,en;en;1
 https://fitofan.com/;Fitofan (overview);platform:fitofan,overview,en;en;1
-https://karatesunfuki.com/regles-du-dojo/;Sunfuki – Règles du dojo;center:sunfuki,dojo,regles,fr;fr;1
+https://karatesunfuki.com/regles-du-dojo/;Sunfuki – Règles du dojo;center:sunfuki,dojo,regles,fr;fr;2
 https://kickboxingeurope.com/wp-content/uploads/2023/02/04-03-01WAKO-EQUIPMENT-BOOK-rev.6-04.05.2022.pdf;WAKO Equipment Book (2022);org:wako,equipement,pdf,en;en;2
 https://wakousa.org/wp-content/uploads/2025/05/Tatami-General-Rules.pdf;WAKO Tatami General Rules (2025);org:wako,regles,tatami,pdf,en;en;2
 https://wakousa.org/wp-content/uploads/2025/05/K1-Rules.pdf;WAKO K1 Rules (2025);org:wako,regles,k1,pdf,en;en;2
-https://www.wakocanada.org/assets/documents/manuals/R%C3%A8gles-et-R%C3%A8glements.pdf;Wako Equipement;org:wako,equipement,pdf,en;fr;1
-https://www.wkccanada.com/wp-content/uploads/2025/01/point_sparring_2025_v2.pdf;WKC Point fight;org:wkc,point-fight,regles,pdf,en;en;1
+https://www.wakocanada.org/assets/documents/manuals/R%C3%A8gles-et-R%C3%A8glements.pdf;Wako Équipement;org:wako,equipement,pdf,fr;fr;1
+https://www.wkccanada.com/wp-content/uploads/2025/01/point_sparring_2025_v2.pdf;WKC Point Fight;org:wkc,point-fight,regles,pdf,en;en;1
 https://www.wkccanada.com/wp-content/uploads/2025/01/wkc-kata-2025_v2.pdf;WKC Kata & Weapons;org:wkc,kata,kobudo,regles,pdf,en;en;1
-https://www.wkcworld.com/wp-content/uploads/wkc_para_rules_2024.pdf;WKC Para;org:wkc,kata,kobudo,regles, para,pdf,en;en;1
-https://www.wkccanada.com/competition-rules/;WKC Kata & Weapons;org:wak;en;2
-https://www.wkccanada.com/wp-content/uploads/2025/06/wkc_continuous_point_sparring_2025_v5.pdf;WKC Point sparring;org:wkc,point sparring,regles,pdf,en;en;2
-https://uve.zendesk.com/hc/en-us/articles/39471452515603-How-to-register-competitors-club-registration;Uventex Help Center – FAQ;platform:uventex,faq,en;en;2
-https://qfxdmn-i3.myshopify.com/pages/calendrier;Calendrier;Calendar;fr;1
-https://wakocanada.org/news-events/events/;Calendrier;Calendar;fr;2
-https://www.wkccanada.com/tournaments/;Calendrier;Calendar;fr;3
-https://www.wkccanada.com/world-championships/;WKC World tounrament;org:wkc, tournament;en;1
-https://karatesunfuki.com/;Sunfuki, système, ceinture, progression;Sunfuki: système, ceinture, kata;fr;1
-https://karatesunfuki.com/wp-content/uploads/2025/01/theorie-par-niveau-de-ceinture-2025-01-20.jpg;Sunfuki, système, ceinture, progression;Sunfuki: système, ceinture, kata;fr;2
-https://karatesunfuki.com/events/karate-enfants/;Sunfuki, système, ceinture, progression, enfant;Sunfuki: système, ceinture, kata, enfant;fr;1
-https://karatesunfuki.com/events/karate-ados/;Sunfuki, système, ceinture, progression, ado;Sunfuki: système, ceinture, kata, ado;fr;1
-https://karatesunfuki.com/events/karate-adultes/;Sunfuki, système, ceinture, progression, adulte;Sunfuki: système, ceinture, kata, adulte;fr;1
+https://www.wkcworld.com/wp-content/uploads/wkc_para_rules_2024.pdf;WKC Para;org:wkc,para,regles,pdf,en;en;1
+https://www.wkccanada.com/competition-rules/;WKC Competition Rules;org:wkc,regles,en;en;2
+https://www.wkccanada.com/wp-content/uploads/2025/06/wkc_continuous_point_sparring_2025_v5.pdf;WKC Continuous Point Sparring;org:wkc,point-sparring,regles,pdf,en;en;2
+https://uve.zendesk.com/hc/en-us/articles/39471452515603-How-to-register-competitors-club-registration;Uventex Help Center – Club Registration;platform:uventex,faq,en;en;2
+https://wakocanada.org/news-events/events/;Calendrier WAKO Canada;calendar,competition,wako,fr;fr;2
+https://www.wkccanada.com/tournaments/;Calendrier WKC Canada;calendar,competition,wkc,fr;fr;3
+https://www.wkccanada.com/world-championships/;WKC World Championships;org:wkc,tournament,en;en;1
+https://karatesunfuki.com/;Sunfuki – système, ceintures, progression;center:sunfuki,dojo,regles,ceintures,enfant,fr;fr;1
+https://karatesunfuki.com/wp-content/uploads/2025/01/theorie-par-niveau-de-ceinture-2025-01-20.jpg;Sunfuki – théorie par niveau de ceinture;sunfuki,ceinture,theorie,fr;fr;2
+https://karatesunfuki.com/events/karate-enfants/;Sunfuki – Karaté enfants;center:sunfuki,ceintures,enfant,fr;fr;1
+https://karatesunfuki.com/events/karate-ados/;Sunfuki – Karaté ados;center:sunfuki,ceintures,ado,fr;fr;1
+https://karatesunfuki.com/events/karate-adultes/;Sunfuki – Karaté adultes;center:sunfuki,ceintures,adulte,fr;fr;1
+https://studiosunis.com/ton-prochain-passage-de-grade/;Studios Unis – Passage de grade;center:studios-unis,dojo,regles,fr;fr;1
+https://studiosunis.com/;Studios Unis – Règles et écoles;center:studios-unis,dojo,valeurs,ecoles,fr;fr;1
+https://studiosunis.com/prof-nick-cerio/;Kenpo – Nick Cerio;kenpo,nick-cerio,histoire,origine,fr;fr;2
+https://karatesunfuki.com/ecole/professor-nicholas-cerio-karate-kenpo/;Kenpo – Nicholas Cerio;kenpo,nick-cerio,histoire,origine,fr;fr;1
+https://kinkolab.com/;KinkoLab – Accueil;kinko,shopify,accueil,produits,fr;fr;1
+https://kinkolab.com/collections;KinkoLab – Collections;kinko,shopify,collections,produits,fr;fr;1
+https://kinkolab.com/pages/blog;KinkoLab – Page blog;kinko,blog,articles,fr;fr;1
+https://kinkolab.com/blogs/infos;KinkoLab – Blog infos;kinko,blog,infos,articles,fr;fr;1
+https://kinkolab.com/pages/apprendre;KinkoLab – Apprendre;kinko,apprendre,ressources,fr;fr;1
+https://kinkolab.com/pages/calendrier;KinkoLab – Calendrier;kinko,calendrier,competition,fr;fr;1
+https://kinkolab.com/pages/videos?cat=kata-kenpo;KinkoLab – Vidéos kata kenpo;kinko,video,kata,kenpo,fr;fr;1
+https://kinkolab.com/pages/videos?cat=point-fight;KinkoLab – Vidéos point fight;kinko,video,point-fight,fr;fr;1
+https://kinkolab.com/collections/vetements;KinkoLab – Collection vêtements;kinko,collection,vetements,produits,fr;fr;1
+https://kinkolab.com/collections/equipement-combat;KinkoLab – Collection équipement combat;kinko,collection,equipement-combat,produits,fr;fr;1
+https://kinkolab.com/products/casquette;KinkoLab – Casquette;kinko,produit,casquette,prix,fr;fr;1
+https://kinkolab.com/products/protege-dents;KinkoLab – Protège-dents;kinko,produit,protege-dents,prix,fr;fr;1
