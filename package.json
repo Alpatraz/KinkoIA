@@ -8,20 +8,15 @@
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",
-
     "ingest": "NODE_OPTIONS=\"--max-old-space-size=6144 --expose-gc\" node scripts/crawl_and_ingest_sources.cjs --html-cap 90000 --timeout 20000 --concurrency 1",
     "reindex": "node scripts/build_index.cjs --ingested ./ingested --out ./ingested/index.json --chunk 900",
     "rag:sync": "npm run ingest && npm run reindex",
     "rag:status": "jq '.chunks | length' ingested/index.json || echo '(installe jq pour ce check)'",
-
     "deploy": "git add sources.csv ingested/index.json && git commit -m \"feat(rag): refresh $(date -u +'%Y-%m-%d %H:%MZ')\" || echo 'nothing to commit' && git push origin main",
     "deploy:full": "git add sources.csv ingested/index.json ingested/*.md && git commit -m \"feat(rag): refresh (+md) $(date -u +'%Y-%m-%d %H:%MZ')\" || echo 'nothing to commit' && git push origin main",
-
     "rag:all": "npm run rag:sync && npm run rag:status && npm run deploy",
-
     "ingest:faq": "node scripts/ingest_faq_items.js",
     "ingest:sources": "npm run ingest",
-
     "shopify:events": "node scripts/pull_shopify_events.cjs",
     "events:status": "node -e \"const fs=require('fs');try{const a=JSON.parse(fs.readFileSync('public/events.json','utf8'));console.log(Array.isArray(a)?a.length:0)}catch{console.log(0)}\"",
     "rag:events:sync": "npm run shopify:events && git add public/events.json && git commit -m \"data(events): refresh $(date -u +'%Y-%m-%d %H:%MZ')\" || echo 'nothing to commit' && git push origin main"
@@ -31,7 +26,7 @@
     "@xenova/transformers": "^2.17.2",
     "cheerio": "^1.1.2",
     "dotenv": "^17.2.2",
-    "next": "15.5.2",
+    "next": "^15.5.9",
     "papaparse": "^5.5.3",
     "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^5.4.149",
