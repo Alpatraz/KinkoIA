@@ -56,6 +56,18 @@ type ShopifyProduct = {
   variants: ShopifyVariant[];
 };
 
+type ShopifyMetaobjectField = {
+  key: string;
+  value: string | null;
+};
+
+type ShopifyMetaobjectNode = {
+  id: string;
+  type: string;
+  handle: string;
+  fields: ShopifyMetaobjectField[];
+};
+
 /* =========================
    CORS utils
 ========================= */
@@ -218,7 +230,7 @@ function topK(context: IndexFile, q: string, k = 6): Retrieved[] {
 }
 
 /* =========================
-   Événements (fichier + ENV)
+   Événements (fichier + ENV + live Shopify)
 ========================= */
 
 function toISO(raw?: string): string | null {
@@ -317,12 +329,19 @@ const EVENTS_SOURCE = (process.env.EVENTS_SOURCE || "file").toLowerCase() as
   | "env"
   | "merge";
 
-async function readEventsFromFile(): Promise<{ events: EventItem[]; ok: boolean; reason?: string; filePath: string }> {
+async function readEventsFromFile(): Promise<{
+  events: EventItem[];
+  ok: boolean;
+  reason?: string;
+  filePath: string;
+}> {
   const filePath = path.join(process.cwd(), "public", "events.json");
   try {
     const raw = await fs.readFile(filePath, "utf8");
     const arr = JSON.parse(raw);
-    if (!Array.isArray(arr)) return { events: [], ok: false, reason: "JSON racine non-array", filePath };
+    if (!Array.isArray(arr)) {
+      return { events: [], ok: false, reason: "JSON racine non-array", filePath };
+    }
     const events = arr.map(asEventItem).filter(Boolean) as EventItem[];
     return { events, ok: true, filePath };
   } catch (e: any) {
@@ -342,7 +361,9 @@ function readEventsFromEnv(): { events: EventItem[]; ok: boolean } {
           if (e) out.push(e);
         }
       }
-    } catch { /* ignore */ }
+    } catch {
+      // ignore
+    }
   }
   const singular = process.env.NEXT_EVENT_JSON;
   if (singular) {
@@ -350,56 +371,11 @@ function readEventsFromEnv(): { events: EventItem[]; ok: boolean } {
       const o = JSON.parse(singular);
       const e = asEventItem(o);
       if (e) out.push(e);
-    } catch { /* ignore */ }
+    } catch {
+      // ignore
+    }
   }
   return { events: out, ok: true };
-}
-
-async function getEvents(): Promise<{ events: EventItem[]; debug: any }> {
-  const file = await readEventsFromFile();
-  const env = readEventsFromEnv();
-
-  let events: EventItem[] = [];
-  let sourceUsed: "file" | "env" | "merge" = EVENTS_SOURCE;
-
-  if (EVENTS_SOURCE === "file") {
-    events = file.ok && file.events.length ? file.events : env.events;
-    sourceUsed = file.ok && file.events.length ? "file" : "env";
-  } else if (EVENTS_SOURCE === "env") {
-    events = env.events;
-    sourceUsed = "env";
-  } else {
-    const seen = new Set<string>();
-    const merged: EventItem[] = [];
-    const pushUnique = (e: EventItem) => {
-      const key = `${(e.title || "").trim().toLowerCase()}|${new Date(e.start).toISOString()}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(e);
-      }
-    };
-    for (const e of file.events) pushUnique(e);
-    for (const e of env.events) pushUnique(e);
-    events = merged;
-    sourceUsed = "merge";
-  }
-
-  return {
-    events,
-    debug: {
-      cwd: process.cwd(),
-      filePathTried: (file as any).filePath,
-      fileOk: file.ok,
-      fileCount: file.events.length,
-      fileReason: file.ok ? undefined : file.reason,
-      envCount: env.events.length,
-      sourceUsed,
-      envVarsPresent: {
-        NEXT_EVENTS_JSON: !!process.env.NEXT_EVENTS_JSON,
-        NEXT_EVENT_JSON: !!process.env.NEXT_EVENT_JSON,
-      },
-    },
-  };
 }
 
 /* =========================
@@ -480,7 +456,11 @@ function normalizeUrl(u: string): string {
 
 function formatEventLine(e: EventItem): string {
   const d = new Date(e.start);
-  const date = d.toLocaleDateString("fr-CA", { year: "numeric", month: "long", day: "numeric" });
+  const date = d.toLocaleDateString("fr-CA", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
   const parts = [
     `**${e.title}** — ${date}`,
     e.location ? `à ${e.location}` : null,
@@ -506,7 +486,9 @@ async function loadResultsChunks(): Promise<IndexChunk[]> {
       const full = path.join(dir, f);
       const raw = await fs.readFile(full, "utf8");
       let title = f.replace(/\.json$/i, "");
-      const url = `${process.env.SHOPIFY_PUBLIC_BASE ?? "https://kinkolab.com"}/results/${encodeURIComponent(f)}`;
+      const url = `${
+        process.env.SHOPIFY_PUBLIC_BASE ?? "https://kinkolab.com"
+      }/results/${encodeURIComponent(f)}`;
       let summary = raw.slice(0, 2000);
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -524,15 +506,19 @@ async function loadResultsChunks(): Promise<IndexChunk[]> {
           .join(" ");
         if (head) title = head;
         summary = JSON.stringify(parsed).slice(0, 2000);
-      } catch { /* ignore */ }
+      } catch {
+        // ignore
+      }
       out.push({ id: `result:${f}`, url, title, text: summary });
     }
-  } catch { /* none */ }
+  } catch {
+    // none
+  }
   return out;
 }
 
 /* =========================
-   Shopify live products
+   Shopify live helpers
 ========================= */
 
 async function shopifyAdminGraphQL<T = any>(
@@ -540,17 +526,19 @@ async function shopifyAdminGraphQL<T = any>(
   variables?: Record<string, any>
 ): Promise<T> {
   const shop =
+    process.env.SHOPIFY_ADMIN_SHOP ||
     process.env.SHOPIFY_SHOP ||
     process.env.SHOPIFY_DOMAIN ||
     process.env.SHOPIFY_STORE_DOMAIN ||
     "";
+
   const token = process.env.SHOPIFY_ADMIN_TOKEN || "";
   const apiVersion = process.env.SHOPIFY_API_VERSION || "2024-07";
 
   const cleanShop = shop.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 
   if (!cleanShop || !token) {
-    throw new Error("SHOPIFY_SHOP/SHOPIFY_DOMAIN et/ou SHOPIFY_ADMIN_TOKEN manquant.");
+    throw new Error("SHOPIFY_ADMIN_SHOP/SHOPIFY_SHOP et/ou SHOPIFY_ADMIN_TOKEN manquant.");
   }
 
   const endpoint = `https://${cleanShop}/admin/api/${apiVersion}/graphql.json`;
@@ -577,6 +565,10 @@ async function shopifyAdminGraphQL<T = any>(
 
   return json as T;
 }
+
+/* =========================
+   Shopify live products
+========================= */
 
 async function fetchAllShopifyProducts(): Promise<ShopifyProduct[]> {
   const out: ShopifyProduct[] = [];
@@ -761,6 +753,263 @@ function formatProductsRealtime(products: ShopifyProduct[]): string[] {
 }
 
 /* =========================
+   Shopify live competitions via metaobjects
+========================= */
+
+function getMetaField(fields: ShopifyMetaobjectField[], ...keys: string[]): string | undefined {
+  const normalized = keys.map((k) => k.toLowerCase());
+  const found = fields.find((f) => normalized.includes(f.key.toLowerCase()));
+  return found?.value ?? undefined;
+}
+
+function parseMaybeJsonArray(raw?: string): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x) => typeof x === "string");
+    }
+  } catch {
+    // ignore
+  }
+  if (raw.includes(",")) {
+    return raw.split(",").map((x) => x.trim()).filter(Boolean);
+  }
+  return raw.trim() ? [raw.trim()] : undefined;
+}
+
+function metaobjectToEvent(node: ShopifyMetaobjectNode): EventItem | null {
+  const fields = node.fields || [];
+
+  const title =
+    getMetaField(fields, "title", "name", "event_name", "competition_name") || "";
+
+  const startRaw =
+    getMetaField(
+      fields,
+      "start",
+      "start_date",
+      "startDate",
+      "date",
+      "when",
+      "event_date"
+    ) || "";
+
+  const endRaw =
+    getMetaField(fields, "end", "end_date", "endDate", "ends_at") || undefined;
+
+  const location =
+    getMetaField(fields, "location", "city", "venue", "place") || undefined;
+
+  const organizer =
+    getMetaField(fields, "organizer", "org", "host", "provider", "brand") || undefined;
+
+  const url =
+    getMetaField(
+      fields,
+      "url",
+      "href",
+      "link",
+      "registration_url",
+      "inscription_url"
+    ) || undefined;
+
+  const tags =
+    parseMaybeJsonArray(getMetaField(fields, "tags", "categories", "category")) || [];
+
+  const start = toISO(startRaw);
+  if (!title || !start) return null;
+
+  const end = endRaw ? toISO(endRaw) || undefined : undefined;
+
+  return {
+    title,
+    start,
+    end,
+    location,
+    url,
+    organizer,
+    tags,
+  };
+}
+
+async function fetchShopifyMetaobjectsByType(type: string): Promise<ShopifyMetaobjectNode[]> {
+  const out: ShopifyMetaobjectNode[] = [];
+  let hasNextPage = true;
+  let after: string | null = null;
+
+  const query = `
+    query GetMetaobjects($type: String!, $first: Int!, $after: String) {
+      metaobjects(type: $type, first: $first, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            id
+            type
+            handle
+            fields {
+              key
+              value
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  while (hasNextPage) {
+    const json = await shopifyAdminGraphQL<{
+      data: {
+        metaobjects: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          edges: Array<{ node: ShopifyMetaobjectNode }>;
+        };
+      };
+    }>(query, { type, first: 50, after });
+
+    const metaobjects = json.data.metaobjects;
+
+    for (const edge of metaobjects.edges) {
+      out.push(edge.node);
+    }
+
+    hasNextPage = metaobjects.pageInfo.hasNextPage;
+    after = metaobjects.pageInfo.endCursor;
+  }
+
+  return out;
+}
+
+async function fetchLiveShopifyEvents(): Promise<EventItem[]> {
+  const rawTypes =
+    process.env.SHOPIFY_EVENT_METAOBJECT_TYPES ||
+    process.env.SHOPIFY_METAOBJECT_TYPES ||
+    "Event,competition";
+
+  const types = rawTypes
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+  const all: EventItem[] = [];
+  const seen = new Set<string>();
+
+  for (const type of types) {
+    try {
+      const nodes = await fetchShopifyMetaobjectsByType(type);
+      for (const node of nodes) {
+        const evt = metaobjectToEvent(node);
+        if (!evt) continue;
+
+        const key = `${evt.title.toLowerCase()}|${evt.start}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        all.push(evt);
+      }
+    } catch (e) {
+      console.error(`[faq-ai] metaobject type failed: ${type}`, e);
+    }
+  }
+
+  return all;
+}
+
+async function getEvents(): Promise<{ events: EventItem[]; debug: any }> {
+  const file = await readEventsFromFile();
+  const env = readEventsFromEnv();
+
+  let live: EventItem[] = [];
+  let liveOk = false;
+  let liveReason: string | undefined;
+
+  try {
+    live = await fetchLiveShopifyEvents();
+    liveOk = true;
+  } catch (e: any) {
+    liveOk = false;
+    liveReason = e?.message || "live events error";
+  }
+
+  let events: EventItem[] = [];
+  let sourceUsed: "file" | "env" | "merge" | "live" | "live+merge" = "file";
+
+  const mergeUnique = (...lists: EventItem[][]): EventItem[] => {
+    const seen = new Set<string>();
+    const merged: EventItem[] = [];
+
+    for (const list of lists) {
+      for (const e of list) {
+        const key = `${(e.title || "").trim().toLowerCase()}|${new Date(e.start).toISOString()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(e);
+        }
+      }
+    }
+
+    return merged;
+  };
+
+  if (liveOk && live.length) {
+    if (EVENTS_SOURCE === "env") {
+      events = mergeUnique(live, env.events);
+      sourceUsed = "live+merge";
+    } else if (EVENTS_SOURCE === "file") {
+      events = mergeUnique(live, file.events, env.events);
+      sourceUsed = "live+merge";
+    } else {
+      events = mergeUnique(live, file.events, env.events);
+      sourceUsed = "live+merge";
+    }
+  } else if (EVENTS_SOURCE === "file") {
+    events = file.ok && file.events.length ? file.events : env.events;
+    sourceUsed = file.ok && file.events.length ? "file" : "env";
+  } else if (EVENTS_SOURCE === "env") {
+    events = env.events;
+    sourceUsed = "env";
+  } else {
+    const seen = new Set<string>();
+    const merged: EventItem[] = [];
+    const pushUnique = (e: EventItem) => {
+      const key = `${(e.title || "").trim().toLowerCase()}|${new Date(e.start).toISOString()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(e);
+      }
+    };
+    for (const e of file.events) pushUnique(e);
+    for (const e of env.events) pushUnique(e);
+    events = merged;
+    sourceUsed = "merge";
+  }
+
+  return {
+    events,
+    debug: {
+      cwd: process.cwd(),
+      filePathTried: (file as any).filePath,
+      fileOk: file.ok,
+      fileCount: file.events.length,
+      fileReason: file.ok ? undefined : file.reason,
+      envCount: env.events.length,
+      liveOk,
+      liveCount: live.length,
+      liveReason,
+      sourceUsed,
+      envVarsPresent: {
+        NEXT_EVENTS_JSON: !!process.env.NEXT_EVENTS_JSON,
+        NEXT_EVENT_JSON: !!process.env.NEXT_EVENT_JSON,
+        SHOPIFY_EVENT_METAOBJECT_TYPES: !!process.env.SHOPIFY_EVENT_METAOBJECT_TYPES,
+        SHOPIFY_METAOBJECT_TYPES: !!process.env.SHOPIFY_METAOBJECT_TYPES,
+      },
+    },
+  };
+}
+
+/* =========================
    Modèles OpenRouter
 ========================= */
 
@@ -816,9 +1065,7 @@ function buildUserPrompt(
     })
     .join("\n\n---\n\n");
 
-  const ctxRealtime = realtimeNotes.length
-    ? `[#REALTIME]\n${realtimeNotes.join("\n")}`
-    : "";
+  const ctxRealtime = realtimeNotes.length ? `[#REALTIME]\n${realtimeNotes.join("\n")}` : "";
 
   return [
     `Question: ${q}`,
@@ -957,8 +1204,12 @@ function tidyLinks(markdown: string, titleMap: Map<string, string>): string {
 function norm(s: string): string {
   return s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 }
-function chance(p: number): boolean { return Math.random() < p; }
-function pick<T>(arr: readonly T[]): T { return arr[Math.floor(Math.random() * arr.length)]; }
+function chance(p: number): boolean {
+  return Math.random() < p;
+}
+function pick<T>(arr: readonly T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
 
 const GREETINGS: readonly string[] = [
   "Osu ! Sempaï à l’écoute 🥋",
@@ -1018,8 +1269,12 @@ function humorPrefixFor(q: string): string {
   if (isGreeting(q) && chance(0.9)) parts.push(pick(GREETINGS));
   if (!mentionsSempai(q) && chance(0.35)) {
     const r = pick(REMINDERS_SEMPAI);
-    if (chance(0.4)) { parts.push(`${r} (sinon ${pick(CONSEQUENCES)} !)`); gaveConsequence = true; }
-    else parts.push(r);
+    if (chance(0.4)) {
+      parts.push(`${r} (sinon ${pick(CONSEQUENCES)} !)`);
+      gaveConsequence = true;
+    } else {
+      parts.push(r);
+    }
   }
   if (!gaveConsequence && soundsRude(q)) {
     parts.push(`Hé, restons zen 🙃 Petit défi pour se recentrer : ${pick(CONSEQUENCES)} !`);
@@ -1045,6 +1300,19 @@ export async function POST(req: NextRequest) {
       const payload: any = { count: events.length, next, nextSunfuki };
       if (q === "__events__:debug") payload.debug = debug;
       return new NextResponse(JSON.stringify(payload), { status: 200, headers });
+    }
+
+    if (q === "__shopify_events__" || q === "__shopify_events__:debug") {
+      const events = await fetchLiveShopifyEvents();
+      const next = pickNextEvent(events, null);
+      return new NextResponse(
+        JSON.stringify({
+          count: events.length,
+          next,
+          sample: events.slice(0, 10),
+        }),
+        { status: 200, headers }
+      );
     }
 
     if (!q || typeof q !== "string") {
